@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+@layer base {
+  h1 {
+    @apply text-2xl font-bold;
+  }
+
+  h2 {
+    @apply text-xl font-medium;
+  }
+
+  h3 {
+    @apply text-base font-medium;
+  }
+}
+
+@layer components {
+  .supporting-text {
+    @apply text-xs text-[#64748b];
+  }
+
+  .work-panel {
+    @apply rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-4 py-3;
+  }
+
+  .panel-heading {
+    @apply flex items-center gap-2 text-base font-medium;
+  }
+
+  .panel-heading > svg {
+    @apply size-[18px] shrink-0 text-[#2563eb];
+  }
+
+  .webhook-action {
+    @apply inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[13px] font-medium
+      focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb] disabled:opacity-60;
+  }
+
+  .webhook-action > svg {
+    @apply size-4 shrink-0;
+  }
+
+  .panel-disclosure > summary {
+    @apply -mx-1 flex cursor-pointer list-none items-center gap-2 rounded-md px-1 py-0.5 focus-visible:outline-2 focus-visible:outline-[#2563eb];
+  }
+
+  .panel-disclosure > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .panel-disclosure[open] > summary > .disclosure-chevron {
+    @apply rotate-180;
+  }
+
+  .export-progress-bar {
+    @apply block h-2 w-full appearance-none overflow-hidden rounded-full bg-[#e2e8f0];
+  }
+
+  .export-progress-bar::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  .export-progress-bar::-webkit-progress-value {
+    background: #2563eb;
+    border-radius: 9999px;
+  }
+
+  .export-progress-bar-done::-webkit-progress-value {
+    background: #10b981;
+  }
+
+  .export-progress-bar:indeterminate {
+    background: linear-gradient(90deg, #dbeafe, #2563eb, #dbeafe) 0 / 200% 100%;
+    animation: export-progress 1.5s linear infinite;
+  }
+}
+
+@keyframes export-progress {
+  to { background-position: 200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .export-progress-bar:indeterminate {
+    animation: none;
+  }
+}

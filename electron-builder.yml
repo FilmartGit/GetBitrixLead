@@ -1,0 +1,13 @@
+appId: GetBitrixLead.Desktop
+productName: GetBitrixLead
+directories:
+  output: release
+files:
+  - dist/*.cjs
+  - dist/renderer/**/*
+  - package.json
+win:
+  icon: public/app.ico
+  target: portable
+portable:
+  artifactName: GetBitrixLead-${version}-${arch}.exe
