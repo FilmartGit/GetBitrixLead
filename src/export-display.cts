@@ -1,6 +1,7 @@
 import type { ExportData } from './export-data.cjs';
 import type { ExportSource, FieldFormat } from './export-config.js';
-import type { ExportContext } from './export-queue.cjs';
+import type { ExportContext, ExportRestMethod } from './export-queue.cjs';
+import { visitRows } from './export-spool.cjs';
 
 type Request = ExportContext['request'];
 type Lookup = Map<string, string>;
@@ -19,7 +20,7 @@ function directoryFor(source: ExportSource, code: string, format?: FieldFormat) 
 }
 
 async function entries(
-  request: Request, method: string, params: object, extract: (result: unknown) => unknown,
+  request: Request, method: ExportRestMethod, params: object, extract: (result: unknown) => unknown,
   add: (row: FieldValues) => void,
 ) {
   let start = 0;
@@ -60,68 +61,104 @@ function relationType(code: string, format?: FieldFormat) {
   return undefined;
 }
 
-function relationName(entity: number, row: FieldValues) {
-  const components = entity === 3 ? [row.name, row.secondName, row.lastName, row.honorific] : [row.title];
-  return components.filter((part): part is string => typeof part === 'string' && !!part.trim()).join(' ').trim();
+function textValue(value: unknown) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text === '0' ? '' : text;
+}
+
+function relationLabel(entity: number, row: FieldValues) {
+  if (entity !== 3) return textValue(row.title);
+
+  const name = [row.name, row.lastName, row.secondName].map(textValue).filter(Boolean).join(' ');
+  const phones = new Set<string>();
+  const emails = new Set<string>();
+  if (Array.isArray(row.fm)) {
+    for (const field of row.fm) {
+      const value = textValue(field?.value);
+      if (!value) continue;
+      if (field.typeId === 'PHONE') phones.add(value);
+      if (field.typeId === 'EMAIL') emails.add(value);
+    }
+  }
+  const phone = [...phones].join(', ') || textValue(row.phone);
+  const email = [...emails].join(', ') || textValue(row.email);
+  return [name, phone && 'Телефон: ' + phone, email && 'Email: ' + email].filter(Boolean).join('\n');
 }
 
 export async function resolveDisplayValues(data: ExportData, request: Request, signal: AbortSignal) {
   const directories = new Map<string, Lookup>();
   const relationIds = new Map<number, Set<string>>();
-  const relationNames = new Map<number, Lookup>();
+  const relationLabels = new Map<number, Lookup>();
   let unresolved = 0;
 
   function labelValue(value: unknown, lookup: Lookup, keepZero = false): unknown {
     if (Array.isArray(value)) return value.map((part) => labelValue(part, lookup, keepZero));
-    if (value == null || value === '' || (!keepZero && (value === 0 || value === '0'))) return value;
+    const zero = value === 0 || (typeof value === 'string' && value.trim() === '0');
+    if (value == null || (typeof value === 'string' && !value.trim()) || (!keepZero && zero)) return value;
     if (typeof value !== 'number' && typeof value !== 'string') return value;
     const label = lookup.get(String(value));
     if (label !== undefined) return label;
+    if (zero) return value;
     unresolved++;
     return 'Название недоступно (код ' + value + ')';
   }
 
-  for (const dataset of data.datasets) {
-    for (const code of dataset.columns) {
-      const entity = relationType(code, dataset.columnFormats?.[code]);
-      if (entity === undefined) continue;
-      const ids = relationIds.get(entity) ?? new Set<string>();
-      for (const { values } of dataset.rows) for (const id of references(values[code])) ids.add(id);
-      if (ids.size) relationIds.set(entity, ids);
-    }
+  const descriptors = data.datasets.map((dataset) => {
+    const columns = dataset.columns.map((code) => {
+      const format = dataset.columnFormats?.[code];
+      const directory = directoryFor(dataset.source, code, format);
+      const currency = code === 'currencyId' || format?.type === 'crm_currency';
+      return { code, format, directory, currency, entity: relationType(code, format), hasValue: false };
+    });
+    return { dataset, columns };
+  });
+  for (const { dataset, columns } of descriptors) {
+    const inspect = columns.filter(({ entity, directory, currency }) => entity !== undefined || directory || currency);
+    if (!inspect.length) continue;
+    await visitRows(dataset.rows, signal, ({ values }) => {
+      for (const column of inspect) {
+        const value = values[column.code];
+        if (value != null && value !== '') column.hasValue = true;
+        if (column.entity === undefined) continue;
+        const ids = references(value);
+        if (!ids.length) continue;
+        let collected = relationIds.get(column.entity);
+        if (!collected) relationIds.set(column.entity, collected = new Set());
+        for (const id of ids) collected.add(id);
+      }
+    });
   }
   for (const [entity, ids] of relationIds) {
     const existing = entity === 3 ? data.contacts.rows : entity === 4 ? data.companies.rows : [];
-    const lookup: Lookup = new Map(existing.flatMap(({ id, values }) => {
-      const name = relationName(entity, values);
-      return ids.has(id) && name ? [[id, name]] : [];
-    }));
+    const lookup: Lookup = new Map();
+    await visitRows(existing, signal, ({ id, values }) => {
+      if (!ids.has(id)) return;
+      const label = relationLabel(entity, values);
+      if (label) lookup.set(id, label);
+    });
     const missing = [...ids].filter((id) => !lookup.has(id));
     for (let offset = 0; offset < missing.length; offset += 50) {
       const group = new Set(missing.slice(offset, offset + 50));
       await entries(request, 'crm.item.list', {
         entityTypeId: entity, filter: { '@id': [...group] }, order: { id: 'ASC' },
-        select: entity === 3 ? ['id', 'name', 'secondName', 'lastName'] : ['id', 'title'],
+        select: entity === 3 ? ['*'] : ['id', 'title'],
       }, (result) => (result as { items?: unknown } | null)?.items, (row) => {
         const id = String(row.id);
-        const label = relationName(entity, row);
+        const label = relationLabel(entity, row);
         if (group.has(id) && label) lookup.set(id, label);
       });
     }
-    relationNames.set(entity, lookup);
+    relationLabels.set(entity, lookup);
   }
 
-  for (const dataset of data.datasets) {
-    for (const code of dataset.columns) {
+  for (const { dataset, columns } of descriptors) {
+    const converters: Array<{ code: string; convert(value: unknown): unknown }> = [];
+    for (const { code, format, directory, currency, entity, hasValue } of columns) {
       signal.throwIfAborted();
-      const format = dataset.columnFormats?.[code];
-      const directory = directoryFor(dataset.source, code, format);
-      const currency = code === 'currencyId' || format?.type === 'crm_currency';
-      const entity = relationType(code, format);
       let lookup: Lookup | undefined;
       if (directory || currency) {
         const key = currency ? ':currency' : directory!;
-        if (!dataset.rows.some(({ values }) => values[code] != null && values[code] !== '')) continue;
+        if (!hasValue) continue;
         lookup = directories.get(key);
         if (!lookup) {
           const values: Lookup = new Map();
@@ -139,18 +176,32 @@ export async function resolveDisplayValues(data: ExportData, request: Request, s
       } else if (code === 'categoryId' && dataset.source.kind === 'deals' && dataset.name) {
         lookup = new Map([[String(dataset.source.categoryId), dataset.name]]);
       } else if (entity !== undefined) {
-        lookup = relationNames.get(entity);
+        lookup = relationLabels.get(entity);
       }
-      for (const { values } of dataset.rows) {
-        if (!Object.hasOwn(values, code)) continue;
-        const value = values[code];
-        if (lookup) values[code] = labelValue(value, lookup, code === 'categoryId' || format?.type === 'enumeration');
-        else if (format?.type === 'boolean' || format?.type === 'char') {
-          if (value === true || value === 'Y' || value === 1 || value === '1') values[code] = 'Да';
-          if (value === false || value === 'N' || value === 0 || value === '0') values[code] = 'Нет';
-        }
+      if (lookup) {
+        const labels = lookup;
+        converters.push({ code, convert: (value) => labelValue(value, labels, code === 'categoryId' || format?.type === 'enumeration') });
+      } else if (format?.type === 'boolean' || format?.type === 'char') {
+        converters.push({ code, convert: (value) => {
+          if (value === true || value === 'Y' || value === 1 || value === '1') return 'Да';
+          if (value === false || value === 'N' || value === 0 || value === '0') return 'Нет';
+          return value;
+        } });
       }
     }
+    if (!converters.length) continue;
+    await visitRows(dataset.rows, signal, ({ values }) => {
+      let changed = false;
+      for (const { code, convert } of converters) {
+        if (!Object.hasOwn(values, code)) continue;
+        const value = convert(values[code]);
+        if (value !== values[code]) {
+          values[code] = value;
+          changed = true;
+        }
+      }
+      return changed;
+    });
   }
   data.unresolvedLabels = unresolved;
 }

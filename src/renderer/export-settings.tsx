@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Check, ChevronDown, ChevronUp, Columns3, Database, Download, ListChecks, ListOrdered, LoaderCircle, Search, SlidersHorizontal, Workflow, X } from 'lucide-react';
 import type { CheckedConnection } from '../connection.js';
 import type { ExportConfig, ExportField, ExportSource, Pipeline } from '../export-config.js';
+import { encodeExportConfig } from '../export-input.js';
 
 interface Dataset {
   key: string;
@@ -135,10 +136,15 @@ export function ExportSettings({ access, onQueued }: { access: CheckedConnection
   }
 
   async function startExport(settings: ExportConfig) {
+    const payload = encodeExportConfig(settings);
+    if (payload === null) {
+      setStartError('Настройки выгрузки слишком велики. Уменьшите число наборов или колонок.');
+      return;
+    }
     setChoosingPath(true);
     setStartError('');
     try {
-      const outcome = await window.bitrix.startExport(settings);
+      const outcome = await window.bitrix.startExport(payload);
       if (outcome.kind === 'error') setStartError(outcome.message);
       if (outcome.kind === 'queued') onQueued(outcome.id);
     } catch {
@@ -287,7 +293,7 @@ export function ExportSettings({ access, onQueued }: { access: CheckedConnection
         <fieldset disabled={!hasDeals} className="mt-3 space-y-2 disabled:opacity-60">
           <legend className="supporting-text">Дополнительно для сделок</legend>
           {([
-            ['comments', 'Комментарии к сделкам'],
+            ['comments', 'Комментарии из ленты сделок'],
             ['linkedContacts', 'Связанные контакты'],
             ['linkedCompanies', 'Связанные компании'],
           ] as const).map(([key, label]) => (
@@ -336,7 +342,7 @@ export function ExportSettings({ access, onQueued }: { access: CheckedConnection
               <p className="mt-1 supporting-text">
                 {[
                   'Интервал: ' + config.intervalMs + ' мс',
-                  config.comments && 'Комментарии',
+                  config.comments && 'Комментарии из ленты сделок',
                   config.linkedContacts && 'Связанные контакты',
                   config.linkedCompanies && 'Связанные компании',
                 ].filter(Boolean).join(' · ')}

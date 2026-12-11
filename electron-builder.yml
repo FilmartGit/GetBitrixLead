@@ -4,10 +4,19 @@ directories:
   output: release
 files:
   - dist/*.cjs
+  - dist/export-input.js
   - dist/renderer/**/*
   - package.json
+  - LICENSE
 win:
   icon: public/app.ico
   target: portable
 portable:
   artifactName: GetBitrixLead-${version}-${arch}.exe
+linux:
+  icon: public/app.png
+  category: Office
+  syncDesktopName: true
+  target:
+    - AppImage
+    - deb

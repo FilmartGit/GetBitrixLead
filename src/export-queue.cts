@@ -1,10 +1,13 @@
 import { setTimeout } from 'node:timers/promises';
 import { requestCrm } from './bitrix.cjs';
 import type { ExportConfig } from './export-config.js';
+import { isBoundedExportConfig } from './export-input.js';
+import type { ExportRestMetrics } from './export-job.js';
 
 type RestSuccess = Extract<Awaited<ReturnType<typeof requestCrm>>, { status: 'ok' }>;
 type RetryReason = 'network' | 'server' | 'rate-limit' | 'operation-time-limit';
 type FailureReason = RetryReason | 'auth' | 'forbidden' | 'plan' | 'blocked' | 'invalid-response';
+export type ExportRestMethod = 'crm.item.list' | 'crm.timeline.comment.list' | 'user.get' | 'crm.currency.list' | 'crm.status.list';
 
 export interface RetryNotice {
   reason: RetryReason;
@@ -15,7 +18,7 @@ export interface RetryNotice {
 export interface ExportContext {
   config: ExportConfig;
   signal: AbortSignal;
-  request(method: string, params: object, options?: { allowForbidden?: boolean }): Promise<RestSuccess['payload']>;
+  request(method: ExportRestMethod, params: object, options?: { allowForbidden?: boolean }): Promise<RestSuccess['payload']>;
 }
 
 export class ExportRestError extends Error {
@@ -56,9 +59,25 @@ function parseRetryAfter(value: string | null, now: number) {
 }
 
 export class ExportQueue {
-  private tail = Promise.resolve();
+  private readonly waiting: Array<() => Promise<void>> = [];
+  private running = false;
 
   constructor(private readonly clock: QueueClock = systemClock) {}
+
+  get full() {
+    return this.waiting.length >= 100;
+  }
+
+  private startNext() {
+    if (this.running) return;
+    const next = this.waiting.shift();
+    if (!next) return;
+    this.running = true;
+    void next().finally(() => {
+      this.running = false;
+      this.startNext();
+    });
+  }
 
   enqueue<T>(
     webhook: URL,
@@ -66,19 +85,41 @@ export class ExportQueue {
     run: (context: ExportContext) => Promise<T>,
     onRetry?: (notice: RetryNotice) => void,
   ) {
-    if (!Number.isSafeInteger(config.intervalMs) || config.intervalMs < 0) {
-      throw new RangeError('Интервал запросов должен быть неотрицательным целым числом.');
+    if (this.full) throw new RangeError('Очередь выгрузок заполнена.');
+    if (!isBoundedExportConfig(config) || !Number.isSafeInteger(config.intervalMs) || config.intervalMs < 0) {
+      throw new RangeError('Некорректный размер конфигурации или интервал запросов.');
     }
 
     const snapshot = structuredClone(config);
     const controller = new AbortController();
     const { signal } = controller;
-    const result = this.tail.then(() => {
-      signal.throwIfAborted();
-      return this.run(webhook, snapshot, signal, run, onRetry);
+    const metrics: ExportRestMetrics = { attempts: Object.create(null), elapsedMs: 0 };
+    let cancelWaiting: (() => void) | undefined;
+    const result = new Promise<T>((resolve, reject) => {
+      const next = async () => {
+        cancelWaiting = undefined;
+        const started = this.clock.now();
+        try {
+          resolve(await this.run(webhook, snapshot, signal, run, metrics, onRetry));
+        } catch (error) {
+          reject(error);
+        } finally {
+          metrics.elapsedMs = this.clock.now() - started;
+        }
+      };
+      cancelWaiting = () => {
+        const index = this.waiting.indexOf(next);
+        if (index >= 0) this.waiting.splice(index, 1);
+        cancelWaiting = undefined;
+        reject(signal.reason);
+      };
+      this.waiting.push(next);
     });
-    this.tail = result.then(() => {}, () => {});
-    return { result, cancel: () => controller.abort() };
+    queueMicrotask(() => this.startNext());
+    return {
+      result, metrics: () => ({ elapsedMs: metrics.elapsedMs, attempts: { ...metrics.attempts } }),
+      cancel: () => { controller.abort(); cancelWaiting?.(); },
+    };
   }
 
   private async run<T>(
@@ -86,6 +127,7 @@ export class ExportQueue {
     config: ExportConfig,
     cancellation: AbortSignal,
     run: (context: ExportContext) => Promise<T>,
+    metrics: ExportRestMetrics,
     onRetry?: (notice: RetryNotice) => void,
   ): Promise<T> {
     const failure = new AbortController();
@@ -100,7 +142,7 @@ export class ExportQueue {
         signal.throwIfAborted();
         if (hasRequested && intervalMs > 0) await this.clock.sleep(intervalMs, signal);
         hasRequested = true;
-        return this.call(webhook, method, params, intervalMs, signal, onRetry, options?.allowForbidden);
+        return this.call(webhook, method, params, intervalMs, signal, metrics, onRetry, options?.allowForbidden);
       });
       // Handle early rejection here; the job must also fail if a request wasn't awaited.
       void next.catch(() => {});
@@ -125,15 +167,17 @@ export class ExportQueue {
 
   private async call(
     webhook: URL,
-    method: string,
+    method: ExportRestMethod,
     params: object,
     intervalMs: number,
     signal: AbortSignal,
+    metrics: ExportRestMetrics,
     onRetry?: (notice: RetryNotice) => void,
     allowForbidden = false,
   ) {
     for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
+      metrics.attempts[method] = (metrics.attempts[method] ?? 0) + 1;
       const response = await requestCrm(webhook, method, params, signal);
       if (response.status === 'ok') return response.payload;
 

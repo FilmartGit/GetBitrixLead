@@ -3,61 +3,73 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { checkConnection, parseWebhook } from './bitrix.cjs';
-import { listFields, listPipelines, type FieldCache } from './export-metadata.cjs';
+import { listFields, listPipelines, metadataCache } from './export-metadata.cjs';
 import { ExportQueue, type ExportContext, type RetryNotice } from './export-queue.cjs';
-import { loadExportData, type ExportData } from './export-data.cjs';
 import type { ExportConfig } from './export-config.js';
-import type { ExportProgress } from './export-job.js';
 import type { RestoreResult, SaveResult } from './connection.js';
+import { redactResponse, redactWebhookPaths, webhookRedactor, type RedactText } from './export-secrets.cjs';
 
 export class ConnectionStore {
-  private current: { webhook: URL; storage: 'saved' | 'session' } | null = null;
+  private current: { webhook: URL; storage: 'saved' | 'session'; redact: RedactText; metadata: ReturnType<typeof metadataCache> } | null = null;
   private readonly exports = new ExportQueue();
-  private readonly fields: FieldCache = new Map();
 
   constructor(private readonly path: string) {}
 
+  get exportQueueFull() {
+    return this.exports.full;
+  }
+
   enqueueExport<T>(
     config: ExportConfig,
-    finish: (data: ExportData, context: ExportContext) => Promise<T>,
-    events: { onStart(): void; onProgress(progress: ExportProgress): void; onRetry(notice: RetryNotice): void },
+    run: (context: ExportContext, webhook: URL) => Promise<T>,
+    onRetry: (notice: RetryNotice) => void,
   ) {
     if (!this.current) throw new Error('Нет подключения к Bitrix24.');
-    return this.exports.enqueue(this.current.webhook, config, async (context) => {
-      events.onStart();
-      const data = await loadExportData(context, events.onProgress);
-      return finish(data, context);
-    }, events.onRetry);
+    const { webhook } = this.current;
+    return this.exports.enqueue(webhook, config, (context) => run(context, webhook), onRetry);
+  }
+
+  publicResponse(value: unknown) {
+    return redactResponse(value, this.captureRedactor());
+  }
+
+  captureRedactor() {
+    return this.current?.redact ?? redactWebhookPaths;
   }
 
   async listPipelines() {
-    return this.current ? listPipelines(this.current.webhook) : { ok: false } as const;
+    return this.current ? listPipelines(this.current.webhook, this.current.metadata) : { ok: false } as const;
   }
 
   async listFields(source: unknown) {
-    return this.current ? listFields(this.current.webhook, source, this.fields) : { ok: false } as const;
+    return this.current ? listFields(this.current.webhook, source, this.current.metadata) : { ok: false } as const;
   }
 
   async save(value: unknown): Promise<SaveResult> {
     const webhook = parseWebhook(value);
     if (!webhook) return { kind: 'invalid-url', storage: 'unchanged' };
+    const previous = this.current?.webhook.href === webhook.href ? this.current : null;
+    if (previous) previous.metadata = metadataCache();
 
     const result = await checkConnection(webhook);
+    if (previous) previous.metadata = metadataCache();
     if (!Object.values(result.access).includes('ok')) {
       return { ...result, storage: 'unchanged' };
     }
 
     const saved = await this.persist(webhook);
     const storage = saved ? 'saved' : 'session';
-    this.current = { webhook, storage };
-    this.fields.clear();
+    this.current = { webhook, storage, redact: webhookRedactor(webhook), metadata: metadataCache() };
     return { ...result, storage };
   }
 
   async restore(): Promise<RestoreResult> {
     if (this.current) {
-      const { webhook, storage } = this.current;
-      return { ...await checkConnection(webhook), storage };
+      const connection = this.current;
+      connection.metadata = metadataCache();
+      const result = await checkConnection(connection.webhook);
+      connection.metadata = metadataCache();
+      return { ...result, storage: connection.storage };
     }
 
     let encrypted: Buffer;
@@ -72,7 +84,7 @@ export class ConnectionStore {
       const webhook = parseWebhook(result);
       if (!webhook) return { kind: 'unavailable' };
 
-      this.current = { webhook, storage: 'saved' };
+      this.current = { webhook, storage: 'saved', redact: webhookRedactor(webhook), metadata: metadataCache() };
       if (shouldReEncrypt) await this.persist(webhook);
       return { ...await checkConnection(webhook), storage: 'saved' };
     } catch {
@@ -84,7 +96,6 @@ export class ConnectionStore {
     try {
       await rm(this.path, { force: true });
       this.current = null;
-      this.fields.clear();
       return true;
     } catch {
       return false;
@@ -98,7 +109,7 @@ export class ConnectionStore {
 
       const encrypted = await safeStorage.encryptStringAsync(webhook.href);
       await mkdir(dirname(this.path), { recursive: true });
-      await writeFile(temporaryPath, encrypted, { flag: 'wx' });
+      await writeFile(temporaryPath, encrypted, { flag: 'wx', mode: 0o600 });
       await rename(temporaryPath, this.path);
       return true;
     } catch {

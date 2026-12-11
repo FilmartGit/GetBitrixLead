@@ -1,5 +1,5 @@
-import type { ExportConfig, ExportField, ExportSource, MetadataResult, Pipeline } from './export-config.js';
-import type { ExportJob, StartExportResult } from './export-job.js';
+import type { ExportField, ExportSource, MetadataResult, Pipeline } from './export-config.js';
+import type { ExportChange, ExportSnapshot, StartExportResult } from './export-job.js';
 
 export type ReadStatus = 'ok' | 'auth' | 'forbidden' | 'plan' | 'blocked' | 'network' | 'service' | 'invalid-response';
 
@@ -24,8 +24,9 @@ export interface BitrixBridge {
   forgetConnection(): Promise<boolean>;
   listPipelines(): Promise<MetadataResult<Pipeline[]>>;
   listFields(source: ExportSource): Promise<MetadataResult<ExportField[]>>;
-  startExport(config: ExportConfig): Promise<StartExportResult>;
-  listExports(): Promise<ExportJob[]>;
+  startExport(payload: string): Promise<StartExportResult>;
+  listExports(): Promise<ExportSnapshot>;
+  onExportChange(callback: (change: ExportChange) => void): () => void;
   cancelExport(id: string): Promise<boolean>;
   openExport(id: string): Promise<boolean>;
 }

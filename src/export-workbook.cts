@@ -1,17 +1,21 @@
 import ExcelJS from 'exceljs';
-import type { Writable } from 'node:stream';
+import { PassThrough, type Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
+import { once } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import type { ExportData } from './export-data.cjs';
+import { redactWebhookPaths, type RedactText } from './export-secrets.cjs';
+import type { ExportList, ExportSpool } from './export-spool.cjs';
 
 const excelRows = 1_048_576;
 const excelColumns = 16_384;
 const cellLimit = 32_767;
 const newlineLimit = 253;
+const timelineHeader = 'Комментарии из ленты';
 const unsafeText = /[\u0000-\u0008\u000b-\u001f\u007f\ufffe\uffff\ud800-\udfff]|_x[\da-f]{4}_/iu;
-const webhookPath = /(\/rest\/\d+\/)[\w-]+(?=[/?#\s"']|$)/gi;
 
 type Scalar = string | number | boolean | null;
+type DateKind = 'date' | 'datetime';
 type Position = { sheet: string; row: number };
 type CellPosition = Position & { field: string };
 type CellNote = CellPosition & { reason: string };
@@ -20,25 +24,58 @@ type LongValue = CellPosition & { text: string; encoding: 'Текст' | 'JSON' 
 interface WorkbookOptions {
   signal?: AbortSignal;
   rowsPerSheet?: number;
+  redact?: RedactText;
 }
 
-function safeText(text: string) {
-  return text.replace(webhookPath, '$1[скрыто]');
+class WorksheetStream extends PassThrough {
+  write(
+    chunk: string | Buffer | { toBuffer(): Buffer },
+    encoding?: BufferEncoding | ((error: Error | null | undefined) => void),
+    callback?: (error: Error | null | undefined) => void,
+  ) {
+    // ExcelJS reuses its XML buffer after write(), so copy its contents before queuing the chunk.
+    const value = typeof chunk === 'string' || Buffer.isBuffer(chunk) ? chunk : chunk.toBuffer();
+    if (typeof encoding === 'function') return super.write(value, encoding);
+    return super.write(value, encoding ?? 'utf8', callback);
+  }
+}
+
+class StreamingWorkbook extends ExcelJS.stream.xlsx.WorkbookWriter {
+  declare readonly zip: { append(stream: PassThrough, entry: { name: string }): void };
+
+  // ExcelJS 4.4's sheet stream does not return its destination from pipe(), which Archiver 7 requires.
+  _openStream(path: string) {
+    const stream = new WorksheetStream({ highWaterMark: 256 * 1024 });
+    stream.once('finish', () => stream.emit('zipped'));
+    // ExcelJS pauses the worksheet stream as soon as it receives it.
+    queueMicrotask(() => this.zip.append(stream, { name: path }));
+    return stream;
+  }
 }
 
 function fileMetadata(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(fileMetadata);
-  if (value === null || typeof value === 'number') return value;
+  if (isBlank(value)) return null;
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? value : undefined;
   if (typeof value === 'string') return /^\d+$/.test(value) ? value : '[ссылка на файл не экспортируется]';
-  if (!value || typeof value !== 'object') return value;
+  if (!value || typeof value !== 'object') return undefined;
 
-  const entries = Object.entries(value);
-  if (entries.some(([key]) => /^(id|fileId|name|fileName|size|date|type|url(?:Machine)?|downloadUrl|showUrl)$/i.test(key))) {
-    return Object.fromEntries(entries.filter(([key, field]) =>
-      /^(id|fileId|name|fileName|size|date|type)$/i.test(key) &&
-      (field === null || ['string', 'number', 'boolean'].includes(typeof field))));
+  const metadata: Record<string, string | number> = {};
+  const files: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(value)) {
+    if (/^\d+$/.test(key)) files[key] = fileMetadata(field);
+    const canonical = key.toLowerCase();
+    if (['id', 'fileid', 'size'].includes(canonical)) {
+      if ((typeof field === 'number' && Number.isSafeInteger(field) && field >= 0) ||
+          (typeof field === 'string' && /^\d+$/.test(field))) metadata[key] = field;
+    } else if (typeof field === 'string') {
+      const name = /^(?:name|filename)$/.test(canonical) && !/[/:\\\r\n]|%2f/i.test(field);
+      const date = canonical === 'date' && /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-][\d:]+)?)?$/.test(field);
+      const type = canonical === 'type' && /^[a-z\d][\w.+-]*(?:\/[\w.+-]+)?$/i.test(field);
+      if (name || date || type) metadata[key] = field;
+    }
   }
-  return Object.fromEntries(entries.map(([key, field]) => [key, fileMetadata(field)]));
+  return Object.keys(metadata).length ? metadata : files;
 }
 
 function jsonText(value: string) {
@@ -58,25 +95,59 @@ const contactTypes = new Map(Object.entries({
   PERSONAL: 'Личный', FAX: 'Факс',
 }));
 
-function readableValue(value: unknown, separator = '\n'): string {
-  if (value === null) return 'Не указано';
+function isBlank(value: unknown) {
+  if (typeof value !== 'string') return value == null || value === 0;
+  const text = value.trim();
+  return text === '' || text === '0';
+}
+
+function dateKind(field: string, type?: string): DateKind | undefined {
+  if (type === 'date' || type === 'datetime') return type;
+  if (/^(birthday|birthdate|begindate|closedate)$/i.test(field)) return 'date';
+  if (/^(created|updated|date_?(create|modify)(short)?)$|(?:date|time)(?:short)?$/i.test(field)) return 'datetime';
+  return undefined;
+}
+
+function readableDate(value: string, kind: DateKind) {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:[T ]((?:[01]\d|2[0-3]):[0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.exec(value.trim());
+  if (!match) return value;
+  const [, year, month, day, time] = match;
+  const date = day + '.' + month + '.' + year;
+  return kind === 'datetime' && time ? date + ' ' + time : date;
+}
+
+function readableValue(value: unknown, separator = '\n', kind?: DateKind): string {
+  if (isBlank(value)) return '';
   if (value === true) return 'Да';
   if (value === false) return 'Нет';
-  if (Array.isArray(value)) return value.map((part) => readableValue(part, separator)).join(separator);
-  if (!value || typeof value !== 'object') return safeText(String(value ?? ''));
+  if (typeof value === 'string') return kind ? readableDate(value, kind) : value;
+  if (Array.isArray(value)) return value.map((part) => readableValue(part, separator, kind)).filter(Boolean).join(separator);
+  if (!value || typeof value !== 'object') return String(value ?? '');
 
-  const fields = Object.entries(value).filter(([key]) => !/^(urlMachine|downloadUrl)$/i.test(key));
+  const fields = Object.entries(value).filter(([key]) => !/^(urlMachine|(?:download|show|preview|signed)Url)$/i.test(key));
   const multifield = value as { typeId?: unknown; valueType?: unknown; value?: unknown };
   if (typeof multifield.typeId === 'string' && typeof multifield.value === 'string' &&
       fields.every(([key]) => ['typeId', 'valueType', 'value', 'id'].includes(key))) {
     const type = contactTypes.get(multifield.typeId) ?? multifield.typeId;
     const kind = typeof multifield.valueType === 'string'
       ? contactTypes.get(multifield.valueType) ?? multifield.valueType : '';
-    return type + (kind ? ' (' + kind + ')' : '') + ': ' + safeText(multifield.value);
+    return isBlank(multifield.value) ? '' : type + (kind ? ' (' + kind + ')' : '') + ': ' + multifield.value;
   }
-  return fields.map(([key, part]) =>
-    (fieldLabels.get(key) ?? safeText(key)) + ': ' + readableValue(part, '; '),
-  ).join(separator);
+  return fields.flatMap(([key, part]) => {
+    const text = readableValue(part, '; ', dateKind(key));
+    return text ? [(fieldLabels.get(key) ?? key) + ': ' + text] : [];
+  }).join(separator);
+}
+
+function timelineText(comments: Iterable<{ id: string; values: Record<string, unknown> }>) {
+  return Array.from(comments, ({ id, values }) => {
+    const date = readableValue(values.CREATED, '\n', 'datetime');
+    const author = readableValue(values.AUTHOR_ID ?? '');
+    const metadata = [date, 'Комментарий №' + id, author && 'ID автора ' + author].filter(Boolean).join(' · ');
+    const text = readableValue(values.COMMENT ?? '');
+    const files = values.FILES ? readableValue(fileMetadata(values.FILES)) : '';
+    return [metadata, text, files && 'Файлы: ' + files].filter(Boolean).join('\n');
+  }).join('\n\n');
 }
 
 function* splitText(text: string) {
@@ -97,7 +168,7 @@ function* splitText(text: string) {
 }
 
 function sheetBase(name: string) {
-  return Array.from(safeText(name), (character) => /[\[\]:*?/\\\u0000-\u001f\u007f\ufffe\uffff\ud800-\udfff]/u.test(character)
+  return Array.from(name, (character) => /[\[\]:*?/\\\u0000-\u001f\u007f\ufffe\uffff\ud800-\udfff]/u.test(character)
     ? ' ' : character).join('').trim().replace(/^'+|'+$/g, '').trim() || 'Лист';
 }
 
@@ -114,14 +185,19 @@ function shortName(value: string, max: number) {
 
 class WorkbookTables {
   private readonly names = new Set(['history']);
-  private readonly notes: CellNote[] = [];
-  private readonly parts: LongValue[] = [];
+  private readonly notes: ExportList<CellNote>;
+  private readonly parts: ExportList<LongValue>;
 
   constructor(
     private readonly workbook: ExcelJS.stream.xlsx.WorkbookWriter,
     private readonly rowsPerSheet: number,
+    private readonly redact: RedactText,
     private readonly signal?: AbortSignal,
-  ) {}
+    spool?: ExportSpool,
+  ) {
+    this.notes = spool?.list<CellNote>() ?? [];
+    this.parts = spool?.list<LongValue>() ?? [];
+  }
 
   private uniqueName(base: string) {
     for (let index = 1; ; index++) {
@@ -140,16 +216,21 @@ class WorkbookTables {
     headers: string[],
     entries: Iterable<T>,
     values: (entry: T, at: Position) => Scalar[],
+    lastColumnWidth?: number,
   ) {
     if (!headers.length || headers.length > excelColumns ||
         headers.some((header) => header.length > cellLimit || unsafeText.test(header))) {
       throw new Error('Невозможно записать заголовки в пределах формата Excel.');
     }
     const openSheet = () => {
-      const sheet = this.workbook.addWorksheet(this.uniqueName(name), { views: [{ state: 'frozen', ySplit: 1 }] });
+      const sheet = this.workbook.addWorksheet(this.uniqueName(this.redact(name)), {
+        views: [{ state: 'frozen', ySplit: 1 }], properties: { defaultColWidth: 24 },
+      });
+      if (lastColumnWidth !== undefined) sheet.getColumn(headers.length).width = lastColumnWidth;
       const header = sheet.addRow(headers);
       header.font = { bold: true, color: { argb: 'FF1E293B' } };
       header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+      header.alignment = { wrapText: true, vertical: 'top' };
       header.commit();
       return sheet;
     };
@@ -165,33 +246,43 @@ class WorkbookTables {
         sheet = openSheet();
         row = 2;
       }
-      const record = sheet.addRow(values(entry, { sheet: sheet.name, row }));
+      const record = sheet.addRow(values(entry, { sheet: sheet.name, row }).map((value) => {
+        if (typeof value !== 'number' && typeof value !== 'string') return value;
+        const text = String(value);
+        const redacted = this.redact(text);
+        return text === redacted ? value : redacted;
+      }));
       if (record.number !== row) throw new Error('Нарушена последовательность строк Excel.');
+      if (!record.hasValues) record.height = sheet.properties.defaultRowHeight;
       record.eachCell((cell) => {
-        if (typeof cell.value === 'string' && cell.value.includes('\n')) cell.alignment = { wrapText: true };
+        if (typeof cell.value === 'string') cell.alignment = { wrapText: true, vertical: 'top' };
       });
       record.commit();
       row++;
       count++;
+      const stream = (sheet as typeof sheet & { stream: WorksheetStream }).stream;
+      if (stream.writableNeedDrain) await once(stream, 'drain', { signal: this.signal });
       if (count % 256 === 0) await setImmediate(undefined, { signal: this.signal });
     }
     sheet.commit();
     return count;
   }
 
-  cell(value: unknown, at: CellPosition, file = false): Scalar {
+  cell(value: unknown, at: CellPosition, { file = false, date }: { file?: boolean; date?: DateKind } = {}): Scalar {
     if (value === undefined || value === null || value === '') {
       const reason = value === undefined ? 'Поле отсутствует в ответе' : value === null ? 'Null' : 'Пустая строка';
       this.notes.push({ ...at, reason });
-      return value === '' ? '' : null;
+      return null;
     }
+    if (isBlank(value)) return null;
     if (typeof value === 'boolean') return value;
     if (typeof value === 'number' && Number(value.toPrecision(15)) === value &&
         (!Number.isInteger(value) || Number.isSafeInteger(value)) &&
-        (value === 0 || (Math.abs(value) >= 2.2251e-308 && Math.abs(value) <= 9.99999999999999e307))) return value;
+        Math.abs(value) >= 2.2251e-308 && Math.abs(value) <= 9.99999999999999e307) return value;
 
     const exportValue = file ? fileMetadata(value) : value;
-    const readable = readableValue(exportValue);
+    const readable = this.redact(readableValue(exportValue, '\n', date));
+    if (!readable) return null;
     const encode = unsafeText.test(readable);
     const text = encode ? jsonText(readable) : readable;
     // Use JSON parts for text Excel would otherwise reinterpret or strip.
@@ -229,7 +320,7 @@ function verifyCount(count: number, ids: Set<string>, expected: number) {
 }
 
 export async function writeExportWorkbook(data: ExportData, output: Writable, options: WorkbookOptions = {}) {
-  const { signal: cancellation, rowsPerSheet = excelRows } = options;
+  const { signal: cancellation, rowsPerSheet = excelRows, redact = redactWebhookPaths } = options;
   if (!Number.isInteger(rowsPerSheet) || rowsPerSheet < 2 || rowsPerSheet > excelRows || !data.datasets.length) {
     throw new Error('Некорректные параметры книги Excel.');
   }
@@ -241,49 +332,49 @@ export async function writeExportWorkbook(data: ExportData, output: Writable, op
   cancellation?.addEventListener('abort', abort, { once: true });
 
   async function write() {
-    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+    const workbook = new StreamingWorkbook({
       stream: output, useStyles: true, useSharedStrings: false, zip: { forceZip64: true },
     });
-    const tables = new WorkbookTables(workbook, rowsPerSheet, signal);
-    const dealLocations = new Map<string, Position>();
+    const tables = new WorkbookTables(workbook, rowsPerSheet, redact, signal, data.spool);
+    const hasRelations = [data.contacts, data.companies].some((related) =>
+      related.links.length || related.unverifiedDealIds.length);
+    const dealLocations: ExportList<[string, Position]> = data.spool?.list<[string, Position]>() ?? [];
+    const seenDeals = new Set<string>();
 
     for (const dataset of data.datasets) {
-      const { source, columns, columnTitles, rows } = dataset;
+      const { source, columns, columnTitles, columnFormats, rows } = dataset;
       const name = dataset.name ?? (source.kind === 'deals'
         ? 'Воронка ' + source.categoryId : source.kind === 'leads' ? 'Лиды' : 'Контакты');
       const ids = new Set<string>();
       const fileColumns = new Set(dataset.fileColumns);
       const headers = columns.map((code) =>
-        safeText(columnTitles && Object.hasOwn(columnTitles, code) ? columnTitles[code] : code));
+        redact(columnTitles && Object.hasOwn(columnTitles, code) ? columnTitles[code] : code));
+      const timeline = source.kind === 'deals' ? data.timelineComments : undefined;
+      if (timeline) headers.push(timelineHeader);
       const count = await tables.write(name, headers, rows, (row, at) => {
         ids.add(row.id);
         if (source.kind === 'deals') {
-          if (dealLocations.has(row.id)) throw new Error('Повторный ID сделки в книге.');
-          dealLocations.set(row.id, at);
+          if (seenDeals.has(row.id)) throw new Error('Повторный ID сделки в книге.');
+          seenDeals.add(row.id);
+          if (hasRelations) dealLocations.push([row.id, at]);
         }
-        return columns.map((field) => tables.cell(
-          Object.hasOwn(row.values, field) ? row.values[field] : undefined, { ...at, field }, fileColumns.has(field)));
-      });
+        const cells = columns.map((field) => tables.cell(
+          Object.hasOwn(row.values, field) ? row.values[field] : undefined, { ...at, field },
+          { file: fileColumns.has(field), date: dateKind(field, columnFormats?.[field]?.type) }));
+        if (timeline) {
+          const comments = timeline.get(row.id);
+          const text = comments ? timelineText(comments) : '';
+          cells.push(text ? tables.cell(text, { ...at, field: timelineHeader }) : null);
+        }
+        return cells;
+      }, timeline ? 64 : undefined);
       verifyCount(count, ids, rows.length);
     }
 
-    const hasRelations = [data.contacts, data.companies].some((related) =>
-      related.links.length || related.unverifiedDealIds.length);
-    if (data.comments.length || hasRelations) {
+    if (hasRelations) {
       await tables.write('Указатель сделок', ['ID сделки', 'Лист', 'Строка'], dealLocations,
         ([id, position]) => [id, position.sheet, position.row]);
     }
-    if (data.comments.length) {
-      const keys = ['CREATED', 'AUTHOR_ID', 'COMMENT', 'FILES'];
-      const ids = new Set<string>();
-      const count = await tables.write('Комментарии', ['ID сделки', 'ID комментария', ...keys], data.comments, (comment, at) => {
-        ids.add(comment.dealId + ':' + comment.id);
-        return [comment.dealId, comment.id, ...keys.map((field) =>
-          tables.cell(comment.values[field], { ...at, field }, field === 'FILES'))];
-      });
-      verifyCount(count, ids, data.comments.length);
-    }
-
     for (const [related, fullName, linkName] of [
       [data.contacts, 'Связанные контакты', 'Связи с контактами'],
       [data.companies, 'Связанные компании', 'Связи с компаниями'],

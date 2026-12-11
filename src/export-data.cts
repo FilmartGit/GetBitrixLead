@@ -2,6 +2,8 @@ import type { ExportConfig, ExportSource } from './export-config.js';
 import type { ExportContext } from './export-queue.cjs';
 import type { ExportProgress } from './export-job.js';
 import { resolveDisplayValues } from './export-display.cjs';
+import { visitRows, type ExportGroups, type ExportList, type ExportSpool } from './export-spool.cjs';
+import { setImmediate } from 'node:timers/promises';
 
 type Values = Record<string, unknown>;
 type Page = Awaited<ReturnType<ExportContext['request']>>;
@@ -13,24 +15,25 @@ type DealBoundary = { maximumId: string; total?: number };
 type PageProgress = (rows: number, total?: number) => void;
 
 interface ExportDataset extends DatasetConfig {
-  rows: Row[];
+  rows: ExportList<Row>;
   missingFields: Record<string, number>;
 }
 
 interface RelatedRecords {
-  links: Link[];
-  rows: Row[];
+  links: ExportList<Link>;
+  rows: ExportList<Row>;
   unavailableIds: string[];
-  unverifiedDealIds: string[];
+  unverifiedDealIds: ExportList<string>;
 }
 
 export interface ExportData {
   datasets: ExportDataset[];
-  comments: Array<Row & { dealId: string }>;
+  timelineComments?: ExportGroups<Row>;
   contacts: RelatedRecords;
   companies: RelatedRecords;
   unresolvedAssignees?: number;
   unresolvedLabels?: number;
+  spool?: ExportSpool;
 }
 
 function inconsistent(description: string): never {
@@ -174,9 +177,11 @@ function appendLinks(target: RelatedRecords, dealId: string, values: Values, pri
   for (const relatedId of ids) target.links.push({ dealId, relatedId });
 }
 
-async function fillRelated(request: Request, target: RelatedRecords, entityTypeId: number, progress: ExportProgress,
+async function fillRelated(request: Request, target: RelatedRecords, entityTypeId: number, signal: AbortSignal, progress: ExportProgress,
   report: (progress: ExportProgress) => void) {
-  const ids = [...new Set(target.links.map(({ relatedId }) => relatedId))];
+  const linkedIds = new Set<string>();
+  await visitRows(target.links, signal, ({ relatedId }) => { linkedIds.add(relatedId); });
+  const ids = [...linkedIds];
   for (let offset = 0; offset < ids.length; offset += 50) {
     const group = ids.slice(offset, offset + 50);
     const missing = new Set(group);
@@ -197,24 +202,26 @@ async function fillRelated(request: Request, target: RelatedRecords, entityTypeI
   }
 }
 
-function emptyRelated(): RelatedRecords {
-  return { links: [], rows: [], unavailableIds: [], unverifiedDealIds: [] };
+function emptyRelated(spool?: ExportSpool): RelatedRecords {
+  return { links: spool?.list<Link>() ?? [], rows: spool?.list<Row>() ?? [],
+    unavailableIds: [], unverifiedDealIds: spool?.list<string>() ?? [] };
 }
 
-async function resolveAssignees(data: ExportData, request: Request, report: (progress: ExportProgress) => void) {
-  const assignments: Array<{ values: Values; code: string; id: string }> = [];
+async function resolveAssignees(data: ExportData, request: Request, signal: AbortSignal, report: (progress: ExportProgress) => void) {
+  const datasets = data.datasets.map(({ columns, rows }) => ({
+    codes: columns.filter((code) => /^(assignedById|assigned_by_id)$/i.test(code)), rows,
+  })).filter(({ codes }) => codes.length);
+  function assignee(value: unknown) {
+    return value == null || value === '' || value === 0 || value === '0' ? undefined : crmId(value);
+  }
   const ids = new Set<string>();
-  for (const { columns, rows } of data.datasets) {
-    const codes = columns.filter((code) => /^(assignedById|assigned_by_id)$/i.test(code));
-    for (const code of codes) {
-      for (const { values } of rows) {
-        const value = values[code];
-        if (value == null || value === '' || value === 0 || value === '0') continue;
-        const id = crmId(value);
-        ids.add(id);
-        assignments.push({ values, code, id });
+  for (const { codes, rows } of datasets) {
+    await visitRows(rows, signal, ({ values }) => {
+      for (const code of codes) {
+        const id = assignee(values[code]);
+        if (id) ids.add(id);
       }
-    }
+    });
   }
   if (!ids.size) return;
 
@@ -260,10 +267,19 @@ async function resolveAssignees(data: ExportData, request: Request, report: (pro
   }
 
   let unresolved = 0;
-  for (const { values, code, id } of assignments) {
-    const name = names.get(id);
-    values[code] = name ?? 'ID ' + id + ' (имя недоступно)';
-    if (!name) unresolved++;
+  for (const { codes, rows } of datasets) {
+    await visitRows(rows, signal, ({ values }) => {
+      let changed = false;
+      for (const code of codes) {
+        const id = assignee(values[code]);
+        if (!id) continue;
+        const name = names.get(id);
+        values[code] = name ?? 'ID ' + id + ' (имя недоступно)';
+        if (!name) unresolved++;
+        changed = true;
+      }
+      return changed;
+    });
   }
   data.unresolvedAssignees = unresolved;
   report({ ...progress, complete: true, partial: unresolved > 0 });
@@ -272,8 +288,9 @@ async function resolveAssignees(data: ExportData, request: Request, report: (pro
 export async function loadExportData(
   { config, request, signal }: ExportContext,
   report: (progress: ExportProgress) => void = () => {},
+  spool?: ExportSpool,
 ): Promise<ExportData> {
-  const data: ExportData = { datasets: [], comments: [], contacts: emptyRelated(), companies: emptyRelated() };
+  const data: ExportData = { datasets: [], contacts: emptyRelated(spool), companies: emptyRelated(spool), spool };
   const boundaries = new Map<number, DealBoundary | null>();
   const dealIds = new Set<string>();
 
@@ -297,7 +314,7 @@ export async function loadExportData(
     };
     report(progress);
     signal.throwIfAborted();
-    const dataset: ExportDataset = { ...settings, rows: [], missingFields: Object.create(null) };
+    const dataset: ExportDataset = { ...settings, rows: spool?.list<Row>() ?? [], missingFields: Object.create(null) };
     data.datasets.push(dataset);
     const select = new Set(['id', ...columns]);
     let rows: AsyncGenerator<Row>;
@@ -341,9 +358,21 @@ export async function loadExportData(
   }
 
   if (config.comments) {
+    const memory = new Map<string, Row[]>();
+    const timelineComments = spool?.groups<Row>() ?? {
+      get: (id: string) => memory.get(id),
+      append(id: string, row: Row) {
+        const rows = memory.get(id);
+        if (rows) rows.push(row);
+        else memory.set(id, [row]);
+      },
+    };
+    data.timelineComments = timelineComments;
     const progress: ExportProgress = { key: 'comments', title: 'Комментарии к сделкам', stage: 'comments', pages: 0, records: 0 };
     report(progress);
+    let processed = 0;
     for (const dealId of dealIds) {
+      signal.throwIfAborted();
       const comments = offsetRows((start) => request('crm.timeline.comment.list', {
         filter: { ENTITY_TYPE: 'deal', ENTITY_ID: dealId },
         select: ['ID', 'ENTITY_ID', 'ENTITY_TYPE', 'AUTHOR_ID', 'CREATED', 'COMMENT'],
@@ -357,24 +386,25 @@ export async function loadExportData(
         if (crmId(comment.values.ENTITY_ID) !== dealId || comment.values.ENTITY_TYPE !== 'deal') {
           inconsistent('комментарий не принадлежит выбранной сделке.');
         }
-        data.comments.push({ ...comment, dealId });
+        timelineComments.append(dealId, comment);
       }
+      if (++processed % 128 === 0) await setImmediate(undefined, { signal });
     }
     report({ ...progress, complete: true });
   }
   if (config.linkedContacts) {
     const progress: ExportProgress = { key: 'related-contacts', title: 'Связанные контакты', stage: 'contacts', pages: 0, records: 0, groups: 0 };
     report(progress);
-    await fillRelated(request, data.contacts, 3, progress, report);
+    await fillRelated(request, data.contacts, 3, signal, progress, report);
     report({ ...progress, complete: true, partial: !!(data.contacts.unavailableIds.length || data.contacts.unverifiedDealIds.length) });
   }
   if (config.linkedCompanies) {
     const progress: ExportProgress = { key: 'related-companies', title: 'Связанные компании', stage: 'companies', pages: 0, records: 0, groups: 0 };
     report(progress);
-    await fillRelated(request, data.companies, 4, progress, report);
+    await fillRelated(request, data.companies, 4, signal, progress, report);
     report({ ...progress, complete: true, partial: !!(data.companies.unavailableIds.length || data.companies.unverifiedDealIds.length) });
   }
-  await resolveAssignees(data, request, report);
+  await resolveAssignees(data, request, signal, report);
   await resolveDisplayValues(data, request, signal);
   signal.throwIfAborted();
   return data;

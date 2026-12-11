@@ -1,4 +1,5 @@
 import type { CheckedConnection, ReadStatus, WebhookScopes } from './connection.js';
+import { webhookRedactor } from './export-secrets.cjs';
 
 export function parseWebhook(value: unknown) {
   if (typeof value !== 'string') return null;
@@ -84,7 +85,8 @@ async function readScopes(webhook: URL): Promise<WebhookScopes> {
   if (!Array.isArray(result) || result.some((code) => typeof code !== 'string' || !/^[a-z][\w.-]*$/i.test(code))) {
     return { status: 'invalid-response' };
   }
-  return { status: 'ok', codes: [...new Set(result as string[])].sort() };
+  const redact = webhookRedactor(webhook);
+  return { status: 'ok', codes: [...new Set((result as string[]).filter((code) => redact(code) === code))].sort() };
 }
 
 export async function checkConnection(webhook: URL): Promise<CheckedConnection> {
@@ -95,5 +97,5 @@ export async function checkConnection(webhook: URL): Promise<CheckedConnection> 
   const leads = status === 'auth' || status === 'blocked' || status === 'network' ? status : await probeRead(webhook, 1);
   const deals = stop(leads) ? leads : await probeRead(webhook, 2);
   const contacts = stop(deals) ? deals : await probeRead(webhook, 3);
-  return { kind: 'checked', portal: webhook.host, access: { leads, deals, contacts }, scopes };
+  return { kind: 'checked', portal: webhookRedactor(webhook)(webhook.host), access: { leads, deals, contacts }, scopes };
 }

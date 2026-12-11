@@ -17,6 +17,7 @@ export interface ExportJob {
   createdAt: number;
   datasetCount: number;
   phase: 'queued' | 'loading' | 'writing' | 'saving' | 'done' | 'failed' | 'cancelled';
+  cancelling?: boolean;
   progress: ExportProgress[];
   currentKey?: string;
   retry?: {
@@ -28,6 +29,23 @@ export interface ExportJob {
   warnings?: number;
   unresolvedAssignees?: number;
   unresolvedLabels?: number;
+  rest?: ExportRestMetrics;
+}
+
+export interface ExportRestMetrics {
+  attempts: Record<string, number>;
+  elapsedMs: number;
+}
+
+export interface ExportSnapshot {
+  revision: number;
+  jobs: ExportJob[];
+}
+
+export interface ExportChange {
+  revision: number;
+  job: ExportJob;
+  removedId?: string;
 }
 
 export type StartExportResult = { kind: 'queued'; id: string } | { kind: 'cancelled' } | { kind: 'error'; message: string };

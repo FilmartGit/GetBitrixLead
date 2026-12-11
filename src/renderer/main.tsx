@@ -261,7 +261,7 @@ function App() {
         {canConfigure && exportSession && (
           <main hidden={page !== 'export'} className="w-full max-w-3xl p-6 md:p-8">
             <ExportSettings key={connectionVersion} access={exportSession.access} onQueued={setFocusedExport} />
-            <ExportProgressPanel focusJob={focusedExport} />
+            {page === 'export' && <ExportProgressPanel focusJob={focusedExport} />}
           </main>
         )}
       </div>

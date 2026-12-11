@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircleAlert, CircleCheck, CircleX, Clock3, Download, ExternalLink, FileSpreadsheet, LoaderCircle, Save } from 'lucide-react';
-import type { ExportJob, ExportProgress } from '../export-job.js';
+import type { ExportChange, ExportJob, ExportProgress } from '../export-job.js';
 
 const phaseInfo = {
   queued: { label: 'В очереди', icon: Clock3, color: 'bg-[#fef3c7] text-[#92400e]' },
@@ -24,6 +24,37 @@ const retryReasons = {
 function countdown(until: number) {
   const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function RetryCountdown({ until }: { until: number }) {
+  const [text, setText] = useState(() => countdown(until));
+  const label = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const element = label.current;
+    if (!element) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let visible = false;
+    function update() {
+      clearTimeout(timer);
+      setText(countdown(until));
+      const remaining = until - Date.now();
+      if (visible && !document.hidden && remaining > 0) timer = setTimeout(update, ((remaining - 1) % 1000) + 1);
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      update();
+    });
+    observer.observe(element);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [until]);
+
+  return <span ref={label}>{text}</span>;
 }
 
 function readingPercent(job: ExportJob) {
@@ -63,25 +94,55 @@ export function ExportProgressPanel({ focusJob }: { focusJob?: string }) {
 
   useEffect(() => {
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
+    let revision: number | undefined;
+    let buffered: ExportChange[] | undefined = [];
+    let current = new Map<string, ExportJob>();
+
+    function apply(change: ExportChange) {
+      if (revision !== undefined && change.revision <= revision) return;
+      revision = change.revision;
+      if (change.removedId) current.delete(change.removedId);
+      current.set(change.job.id, change.job);
+    }
+
+    async function loadSnapshot() {
       try {
-        const latest = await window.bitrix.listExports();
+        const snapshot = await window.bitrix.listExports();
         if (stopped) return;
-        setJobs(latest);
+        revision = snapshot.revision;
+        current = new Map(snapshot.jobs.map((job) => [job.id, job]));
+        for (const change of buffered ?? []) apply(change);
+        setJobs([...current.values()]);
         setStatusError('');
       } catch {
+        revision = undefined;
         if (!stopped) setStatusError('Не удалось обновить состояние выгрузок.');
       } finally {
-        if (!stopped) timer = setTimeout(poll, 500);
+        buffered = undefined;
       }
     }
-    void poll();
+
+    const unsubscribe = window.bitrix.onExportChange((change) => {
+      if (stopped) return;
+      if (buffered) {
+        buffered.push(change);
+        return;
+      }
+      if (revision === undefined || change.revision > revision + 1) {
+        buffered = [change];
+        void loadSnapshot();
+        return;
+      }
+      if (change.revision <= revision) return;
+      apply(change);
+      setJobs([...current.values()]);
+    });
+    void loadSnapshot();
     return () => {
       stopped = true;
-      clearTimeout(timer);
+      unsubscribe();
     };
-  }, [focusJob]);
+  }, []);
 
   useEffect(() => {
     if (!focusJob || lastFocused.current === focusJob || !jobs.some(({ id }) => id === focusJob)) return;
@@ -93,13 +154,11 @@ export function ExportProgressPanel({ focusJob }: { focusJob?: string }) {
   async function cancel(id: string) {
     setCancelling((pending) => [...pending, id]);
     try {
-      if (!await window.bitrix.cancelExport(id)) {
-        setCancelling((pending) => pending.filter((item) => item !== id));
-      }
-      setJobs(await window.bitrix.listExports());
+      await window.bitrix.cancelExport(id);
     } catch {
-      setCancelling((pending) => pending.filter((item) => item !== id));
       setStatusError('Не удалось отменить выгрузку.');
+    } finally {
+      setCancelling((pending) => pending.filter((item) => item !== id));
     }
   }
 
@@ -122,7 +181,7 @@ export function ExportProgressPanel({ focusJob }: { focusJob?: string }) {
       <ol className="mt-4 space-y-3">
         {jobs.map((job) => {
           const canCancel = job.phase === 'queued' || job.phase === 'loading' || job.phase === 'writing';
-          const isCancelling = canCancel && cancelling.includes(job.id);
+          const isCancelling = canCancel && (job.cancelling || cancelling.includes(job.id));
           const current = job.progress.find(({ key }) => key === job.currentKey);
           const { label, icon: StatusIcon, color } = phaseInfo[job.phase];
           const progress = readingPercent(job);
@@ -171,7 +230,7 @@ export function ExportProgressPanel({ focusJob }: { focusJob?: string }) {
               )}
               {job.retry && !isCancelling && (
                 <p className="mt-2 supporting-text">
-                  {retryReasons[job.retry.reason]} · повтор {job.retry.retry} из 3 через {countdown(job.retry.until)}
+                  {retryReasons[job.retry.reason]} · повтор {job.retry.retry} из 3 через <RetryCountdown until={job.retry.until} />
                 </p>
               )}
               {job.progress.length > 0 && (

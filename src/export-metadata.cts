@@ -1,17 +1,46 @@
 import { requestCrm } from './bitrix.cjs';
+import { webhookRedactor } from './export-secrets.cjs';
 import type { ExportField, MetadataResult, Pipeline } from './export-config.js';
 
 type FieldMap = Record<string, {
   title?: unknown; isDynamic?: boolean; type?: string; statusType?: unknown; items?: unknown;
 }>;
-export type FieldCache = Map<number, { fields: FieldMap; expiresAt: number }>;
+interface Cached<T> { value: T; expiresAt: number }
+interface MetadataCache {
+  fields: Map<number, Cached<FieldMap>>;
+  observed: Map<number, Cached<string[]>>;
+  pipelines?: Cached<Pipeline[]>;
+}
 
-export async function listPipelines(webhook: URL): Promise<MetadataResult<Pipeline[]>> {
+const catalogueTtlMs = 30_000;
+
+export function metadataCache(): MetadataCache {
+  return { fields: new Map(), observed: new Map() };
+}
+
+function current<T>(entry: Cached<T> | undefined) {
+  return entry && entry.expiresAt > Date.now() ? entry.value : undefined;
+}
+
+function remember<T>(value: T, ttl = catalogueTtlMs): Cached<T> {
+  return { value, expiresAt: Date.now() + ttl };
+}
+
+function invalidate(cache: MetadataCache) {
+  delete cache.pipelines;
+  cache.fields.clear();
+  cache.observed.clear();
+  return { ok: false } as const;
+}
+
+export async function listPipelines(webhook: URL, cache: MetadataCache): Promise<MetadataResult<Pipeline[]>> {
+  const cached = current(cache.pipelines);
+  if (cached) return { ok: true, data: cached };
   const pipelines = new Map<number, Pipeline>();
   let start = 0;
   for (;;) {
     const response = await requestCrm(webhook, 'crm.category.list', { entityTypeId: 2, start });
-    if (response.status !== 'ok') return { ok: false };
+    if (response.status !== 'ok') return invalidate(cache);
 
     const { result, next, total } = response.payload;
     const categories = (result as { categories?: Array<{ id?: unknown; name?: unknown }> } | null)?.categories;
@@ -27,7 +56,11 @@ export async function listPipelines(webhook: URL): Promise<MetadataResult<Pipeli
       typeof total === 'number' ? (start + categories.length < total ? start + categories.length : null)
         : categories.length === 50 ? start + 50 : null
     );
-    if (offset === null) return { ok: true, data: [...pipelines.values()] };
+    if (offset === null) {
+      const data = [...pipelines.values()];
+      cache.pipelines = remember(data);
+      return { ok: true, data };
+    }
     if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset <= start || !categories.length) {
       return { ok: false };
     }
@@ -35,7 +68,7 @@ export async function listPipelines(webhook: URL): Promise<MetadataResult<Pipeli
   }
 }
 
-export async function listFields(webhook: URL, value: unknown, cache: FieldCache): Promise<MetadataResult<ExportField[]>> {
+export async function listFields(webhook: URL, value: unknown, cache: MetadataCache): Promise<MetadataResult<ExportField[]>> {
   if (!value || typeof value !== 'object' || !('kind' in value)) return { ok: false };
   let entityTypeId: number;
   let categoryId: number | undefined;
@@ -51,36 +84,42 @@ export async function listFields(webhook: URL, value: unknown, cache: FieldCache
     default: return { ok: false };
   }
 
-  const cached = cache.get(entityTypeId);
-  let fields: FieldMap;
-  if (cached && cached.expiresAt > Date.now()) {
-    fields = cached.fields;
-  } else {
+  let fields = current(cache.fields.get(entityTypeId));
+  if (!fields) {
     const metadata = await requestCrm(webhook, 'crm.item.fields', { entityTypeId });
-    if (metadata.status !== 'ok') return { ok: false };
+    if (metadata.status !== 'ok') return invalidate(cache);
     const result = (metadata.payload.result as { fields?: FieldMap } | null)?.fields;
     if (!result || typeof result !== 'object' || Array.isArray(result)) return { ok: false };
     fields = result;
-    cache.set(entityTypeId, { fields, expiresAt: Date.now() + 60_000 });
+    cache.fields.set(entityTypeId, remember(fields, 60_000));
   }
 
-  const observed = new Set<string>();
+  let observed: Set<string> | undefined;
   if (categoryId !== undefined) {
-    const sample = await requestCrm(webhook, 'crm.item.list', {
-      entityTypeId, filter: { categoryId }, select: ['*'], start: 0,
-    });
-    if (sample.status !== 'ok') return { ok: false };
-    const items = (sample.payload.result as { items?: unknown[] } | null)?.items;
-    if (!Array.isArray(items)) return { ok: false };
-    for (const item of items) {
-      if (item && typeof item === 'object') Object.keys(item).forEach((code) => observed.add(code));
+    const cached = current(cache.observed.get(categoryId));
+    observed = new Set(cached);
+    if (!cached) {
+      const sample = await requestCrm(webhook, 'crm.item.list', {
+        entityTypeId, filter: { categoryId }, select: ['*'], start: 0,
+      });
+      if (sample.status !== 'ok') return invalidate(cache);
+      const items = (sample.payload.result as { items?: unknown[] } | null)?.items;
+      if (!Array.isArray(items)) return { ok: false };
+      for (const item of items) {
+        if (item && typeof item === 'object') for (const code of Object.keys(item)) observed.add(code);
+      }
+      // Cache only field codes, with a bounded number of saved pipeline samples.
+      cache.observed.delete(categoryId);
+      if (cache.observed.size >= 32) cache.observed.delete(cache.observed.keys().next().value!);
+      cache.observed.set(categoryId, remember([...observed]));
     }
   }
 
   // The common metadata can omit fields hidden in another pipeline.
-  const codes = new Set([...Object.keys(fields), ...observed]);
+  const codes = new Set([...Object.keys(fields), ...(observed ?? [])]);
   codes.delete('contacts');
   codes.delete('companies');
+  const redact = webhookRedactor(webhook);
   return {
     ok: true,
     data: [...codes].map((code) => {
@@ -89,7 +128,8 @@ export async function listFields(webhook: URL, value: unknown, cache: FieldCache
         field.items.flatMap((item: { ID?: unknown; VALUE?: unknown; id?: unknown; value?: unknown } | null) => {
           const id = item?.ID ?? item?.id;
           const label = item?.VALUE ?? item?.value;
-          return (typeof id === 'string' || typeof id === 'number') && typeof label === 'string'
+          return (typeof id === 'string' || typeof id === 'number') && typeof label === 'string' &&
+            redact(String(id)) === String(id)
             ? [[String(id), label]] : [];
         }),
       ) : undefined;
@@ -103,7 +143,7 @@ export async function listFields(webhook: URL, value: unknown, cache: FieldCache
           directory: typeof field.statusType === 'string' ? field.statusType : undefined,
           options,
         } : undefined,
-        observed: categoryId === undefined ? undefined : observed.has(code),
+        observed: observed?.has(code),
       };
     }),
   };
