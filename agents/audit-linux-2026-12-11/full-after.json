@@ -1,0 +1,249 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "@electron/asar": {
+      "name": "@electron/asar",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "glob"
+      ],
+      "effects": [
+        "@electron/universal",
+        "app-builder-lib",
+        "electron-winstaller"
+      ],
+      "range": "3.2.1 - 4.3.1",
+      "nodes": [
+        "node_modules/@electron/asar"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "@electron/universal": {
+      "name": "@electron/universal",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@electron/asar"
+      ],
+      "effects": [
+        "app-builder-lib"
+      ],
+      "range": "1.3.2 - 2.0.3",
+      "nodes": [
+        "node_modules/@electron/universal"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "app-builder-lib": {
+      "name": "app-builder-lib",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@electron/asar",
+        "@electron/universal",
+        "dmg-builder",
+        "electron-builder-squirrel-windows"
+      ],
+      "effects": [
+        "dmg-builder",
+        "electron-builder",
+        "electron-builder-squirrel-windows"
+      ],
+      "range": "24.0.0-alpha.1 - 27.0.0-alpha.10",
+      "nodes": [
+        "node_modules/app-builder-lib"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "dmg-builder": {
+      "name": "dmg-builder",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "app-builder-lib"
+      ],
+      "effects": [
+        "app-builder-lib",
+        "electron-builder"
+      ],
+      "range": "26.0.0-alpha.0 - 27.0.0-alpha.10",
+      "nodes": [
+        "node_modules/dmg-builder"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "electron-builder": {
+      "name": "electron-builder",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "app-builder-lib",
+        "dmg-builder"
+      ],
+      "effects": [],
+      "range": "19.25.0 || 26.0.0-alpha.0 - 27.0.0-alpha.10",
+      "nodes": [
+        "node_modules/electron-builder"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "electron-builder-squirrel-windows": {
+      "name": "electron-builder-squirrel-windows",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "app-builder-lib",
+        "electron-winstaller"
+      ],
+      "effects": [
+        "app-builder-lib"
+      ],
+      "range": "26.0.0-alpha.0 - 27.0.0-alpha.10",
+      "nodes": [
+        "node_modules/electron-builder-squirrel-windows"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "electron-winstaller": {
+      "name": "electron-winstaller",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@electron/asar",
+        "temp"
+      ],
+      "effects": [
+        "electron-builder-squirrel-windows"
+      ],
+      "range": ">=3.0.0",
+      "nodes": [
+        "node_modules/electron-winstaller"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "glob": {
+      "name": "glob",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1251594,
+          "name": "glob",
+          "dependency": "glob",
+          "title": "Glob: Absolute `ignore` pattern silently bypassed when `root`/`cwd` path contains braces",
+          "url": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-20",
+            "CWE-693"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": "<=14.0.5"
+        }
+      ],
+      "effects": [
+        "@electron/asar",
+        "rimraf"
+      ],
+      "range": "<=14.0.5",
+      "nodes": [
+        "node_modules/glob"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "rimraf": {
+      "name": "rimraf",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "glob"
+      ],
+      "effects": [
+        "temp"
+      ],
+      "range": "2.3.0 - 3.0.2 || 4.2.0 - 6.1.3",
+      "nodes": [
+        "node_modules/temp/node_modules/rimraf"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    },
+    "temp": {
+      "name": "temp",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "rimraf"
+      ],
+      "effects": [
+        "electron-winstaller"
+      ],
+      "range": ">=0.8.4",
+      "nodes": [
+        "node_modules/temp"
+      ],
+      "fixAvailable": {
+        "name": "electron-builder",
+        "version": "25.1.8",
+        "isSemVerMajor": true
+      }
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 10,
+      "high": 0,
+      "critical": 0,
+      "total": 10
+    },
+    "dependencies": {
+      "prod": 103,
+      "dev": 422,
+      "optional": 126,
+      "peer": 13,
+      "peerOptional": 0,
+      "total": 524
+    }
+  }
+}

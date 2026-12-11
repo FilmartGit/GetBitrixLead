@@ -1,0 +1,32 @@
+{
+  "fixture": {
+    "deals": 12,
+    "metadataReads": 3,
+    "exports": 2,
+    "simulatedLatencyPerRequestMs": 10
+  },
+  "before": {
+    "elapsedMs": 503,
+    "calls": {
+      "scope": 1,
+      "crm.item.list": 14,
+      "crm.category.list": 3,
+      "crm.item.fields": 1,
+      "crm.timeline.comment.list": 24
+    },
+    "total": 43,
+    "dataHash": "96e28d98644e8933b98b6975cc8d92defc0047ffc57d4dd886efdcd793cac2e5"
+  },
+  "after": {
+    "elapsedMs": 456,
+    "calls": {
+      "scope": 1,
+      "crm.item.list": 12,
+      "crm.category.list": 1,
+      "crm.item.fields": 1,
+      "crm.timeline.comment.list": 24
+    },
+    "total": 39,
+    "dataHash": "96e28d98644e8933b98b6975cc8d92defc0047ffc57d4dd886efdcd793cac2e5"
+  }
+}

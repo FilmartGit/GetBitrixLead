@@ -1,0 +1,10 @@
+{
+  "packaged": true,
+  "queuedJobs": 102,
+  "capacityRefusal": true,
+  "finishedCards": 50,
+  "snapshotCalls": 3,
+  "notifications": 608,
+  "idleRequests": 0,
+  "workbookRead": "book-100.xlsx"
+}

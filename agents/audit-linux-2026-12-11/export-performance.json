@@ -1,0 +1,152 @@
+{
+  "platform": "Linux x86_64",
+  "node": "24.21.0",
+  "before": [
+    {
+      "size": 1000,
+      "scenario": "complete",
+      "cancelled": false,
+      "elapsedMs": 923,
+      "initialRss": 63348736,
+      "peakRss": 127975424,
+      "maxLagMs": 202,
+      "cancelDispatchMs": null,
+      "cancelCompleteMs": null,
+      "hashes": {
+        "xl/worksheets/sheet1.xml": "59b5d3cc81c5df3bcee1ae11971a29f23c3eebc6676a41d42929ad72586620b7",
+        "xl/worksheets/sheet2.xml": "bfbde1e4265c35e54c13fb2eb2241eaf4377e173f54d6d68d4864fdf8d0d6ade",
+        "xl/worksheets/sheet3.xml": "5d96bce21aa613f61b910cc62978aa53fb841a02fbf7048186b7a449617fc8bc",
+        "xl/worksheets/sheet4.xml": "e6d7fc0d073de3cb104d9c6f7ba705483f10b2b56a27314f23988a6fce2f7c25",
+        "xl/worksheets/sheet5.xml": "a3348bf6d25324c56fbb8d0eb652edeb50877a68ba224bcec6d6d8a79a82b2b4",
+        "xl/worksheets/sheet6.xml": "0e45a243b5ae4d106ee3faa722ebb151868da9edf37488df875b01193725db93",
+        "xl/worksheets/sheet7.xml": "8cd813d2997c4acb268342003381c50b9fdf3576c784d28f18f355f4cf0f8c15"
+      }
+    },
+    {
+      "size": 10000,
+      "scenario": "complete",
+      "cancelled": false,
+      "elapsedMs": 5363,
+      "initialRss": 65437696,
+      "peakRss": 312651776,
+      "maxLagMs": 310,
+      "cancelDispatchMs": null,
+      "cancelCompleteMs": null,
+      "hashes": {
+        "xl/worksheets/sheet1.xml": "0bd6a1ee6ce9ef72045ec018912448772738e094b29d93df50e696c208e882de",
+        "xl/worksheets/sheet2.xml": "f0359b2b2d1ff8d0db99e4fba9c46984b8cb58a5467a173748b86d744dd2daf9",
+        "xl/worksheets/sheet3.xml": "5d96bce21aa613f61b910cc62978aa53fb841a02fbf7048186b7a449617fc8bc",
+        "xl/worksheets/sheet4.xml": "b58ded477c8257c8bf068790319a37284193fa5ff72fb29849fa32ce7f1d570c",
+        "xl/worksheets/sheet5.xml": "a3348bf6d25324c56fbb8d0eb652edeb50877a68ba224bcec6d6d8a79a82b2b4",
+        "xl/worksheets/sheet6.xml": "cd71449691f046270c3d0c1178716c170a7c5f029b26c373191c0c23465b16a2",
+        "xl/worksheets/sheet7.xml": "702aaeb05f5088d51cd12ba276dbc08c04159720f147470c838683d4ce7f7ab9"
+      }
+    },
+    {
+      "size": 100000,
+      "scenario": "complete",
+      "cancelled": false,
+      "elapsedMs": 59296,
+      "initialRss": 64733184,
+      "peakRss": 2840961024,
+      "maxLagMs": 2183,
+      "cancelDispatchMs": null,
+      "cancelCompleteMs": null,
+      "hashes": {
+        "xl/worksheets/sheet1.xml": "d690a373b396084800cf1228193a3dff7d0d6cae5b399b34e9536d062974a227",
+        "xl/worksheets/sheet2.xml": "86f13e1a7d631c7360af97d4cc952b2a2e53239c777aa86b82b6c072a012a2ad",
+        "xl/worksheets/sheet3.xml": "5d96bce21aa613f61b910cc62978aa53fb841a02fbf7048186b7a449617fc8bc",
+        "xl/worksheets/sheet4.xml": "c39303167f7a7e6efd0e7f56dfd5af687ec8a055d6ecc6cd47d6ca60e590c01f",
+        "xl/worksheets/sheet5.xml": "a3348bf6d25324c56fbb8d0eb652edeb50877a68ba224bcec6d6d8a79a82b2b4",
+        "xl/worksheets/sheet6.xml": "17cd76e6f88f4b81fe3b1214707e134e63843799a08d3be781e59ed8d5fe54a2",
+        "xl/worksheets/sheet7.xml": "dad8ac2a762cf02cae850d29cc787e1879be48d53c9736bef45c1c102c38c5e3"
+      }
+    },
+    {
+      "size": 100000,
+      "scenario": "cancel",
+      "cancelled": true,
+      "elapsedMs": 2423,
+      "initialRss": 64356352,
+      "peakRss": 679866368,
+      "maxLagMs": 2215,
+      "cancelDispatchMs": 96,
+      "cancelCompleteMs": 2,
+      "hashes": {}
+    }
+  ],
+  "after": [
+    {
+      "size": 100000,
+      "scenario": "cancel",
+      "cancelled": true,
+      "elapsedMs": 41672,
+      "initialRss": 65200128,
+      "peakRss": 540688384,
+      "maxLagMs": 3,
+      "cancelDispatchMs": 0,
+      "cancelCompleteMs": 59,
+      "hashes": {}
+    },
+    {
+      "size": 1000,
+      "scenario": "complete",
+      "cancelled": false,
+      "elapsedMs": 1750,
+      "initialRss": 65736704,
+      "peakRss": 231063552,
+      "maxLagMs": 2,
+      "cancelDispatchMs": null,
+      "cancelCompleteMs": null,
+      "hashes": {
+        "xl/worksheets/sheet1.xml": "59b5d3cc81c5df3bcee1ae11971a29f23c3eebc6676a41d42929ad72586620b7",
+        "xl/worksheets/sheet2.xml": "bfbde1e4265c35e54c13fb2eb2241eaf4377e173f54d6d68d4864fdf8d0d6ade",
+        "xl/worksheets/sheet3.xml": "5d96bce21aa613f61b910cc62978aa53fb841a02fbf7048186b7a449617fc8bc",
+        "xl/worksheets/sheet4.xml": "e6d7fc0d073de3cb104d9c6f7ba705483f10b2b56a27314f23988a6fce2f7c25",
+        "xl/worksheets/sheet5.xml": "a3348bf6d25324c56fbb8d0eb652edeb50877a68ba224bcec6d6d8a79a82b2b4",
+        "xl/worksheets/sheet6.xml": "0e45a243b5ae4d106ee3faa722ebb151868da9edf37488df875b01193725db93",
+        "xl/worksheets/sheet7.xml": "8cd813d2997c4acb268342003381c50b9fdf3576c784d28f18f355f4cf0f8c15"
+      }
+    },
+    {
+      "size": 10000,
+      "scenario": "complete",
+      "cancelled": false,
+      "elapsedMs": 11720,
+      "initialRss": 66035712,
+      "peakRss": 389672960,
+      "maxLagMs": 2,
+      "cancelDispatchMs": null,
+      "cancelCompleteMs": null,
+      "hashes": {
+        "xl/worksheets/sheet1.xml": "0bd6a1ee6ce9ef72045ec018912448772738e094b29d93df50e696c208e882de",
+        "xl/worksheets/sheet2.xml": "f0359b2b2d1ff8d0db99e4fba9c46984b8cb58a5467a173748b86d744dd2daf9",
+        "xl/worksheets/sheet3.xml": "5d96bce21aa613f61b910cc62978aa53fb841a02fbf7048186b7a449617fc8bc",
+        "xl/worksheets/sheet4.xml": "b58ded477c8257c8bf068790319a37284193fa5ff72fb29849fa32ce7f1d570c",
+        "xl/worksheets/sheet5.xml": "a3348bf6d25324c56fbb8d0eb652edeb50877a68ba224bcec6d6d8a79a82b2b4",
+        "xl/worksheets/sheet6.xml": "cd71449691f046270c3d0c1178716c170a7c5f029b26c373191c0c23465b16a2",
+        "xl/worksheets/sheet7.xml": "702aaeb05f5088d51cd12ba276dbc08c04159720f147470c838683d4ce7f7ab9"
+      }
+    },
+    {
+      "size": 100000,
+      "scenario": "complete",
+      "cancelled": false,
+      "elapsedMs": 105615,
+      "initialRss": 65519616,
+      "peakRss": 552919040,
+      "maxLagMs": 3,
+      "cancelDispatchMs": null,
+      "cancelCompleteMs": null,
+      "hashes": {
+        "xl/worksheets/sheet1.xml": "d690a373b396084800cf1228193a3dff7d0d6cae5b399b34e9536d062974a227",
+        "xl/worksheets/sheet2.xml": "86f13e1a7d631c7360af97d4cc952b2a2e53239c777aa86b82b6c072a012a2ad",
+        "xl/worksheets/sheet3.xml": "5d96bce21aa613f61b910cc62978aa53fb841a02fbf7048186b7a449617fc8bc",
+        "xl/worksheets/sheet4.xml": "c39303167f7a7e6efd0e7f56dfd5af687ec8a055d6ecc6cd47d6ca60e590c01f",
+        "xl/worksheets/sheet5.xml": "a3348bf6d25324c56fbb8d0eb652edeb50877a68ba224bcec6d6d8a79a82b2b4",
+        "xl/worksheets/sheet6.xml": "17cd76e6f88f4b81fe3b1214707e134e63843799a08d3be781e59ed8d5fe54a2",
+        "xl/worksheets/sheet7.xml": "dad8ac2a762cf02cae850d29cc787e1879be48d53c9736bef45c1c102c38c5e3"
+      }
+    }
+  ]
+}
